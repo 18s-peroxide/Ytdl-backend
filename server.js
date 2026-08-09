@@ -1,5 +1,5 @@
 const express = require('express');
-const ytdl = require('@distube/ytdl-core');
+const play = require('play-dl');
 const cors = require('cors');
 
 const app = express();
@@ -9,22 +9,24 @@ app.use(cors());
 app.post('/convert', async (req, res) => {
     const { youtubeUrl } = req.body;
 
-    if (!youtubeUrl || !ytdl.validateURL(youtubeUrl)) {
+    if (!youtubeUrl || play.yt_validate(youtubeUrl) !== 'video') {
         return res.status(400).json({ error: "Invalid YouTube URL" });
     }
 
     try {
-        const info = await ytdl.getInfo(youtubeUrl);
-        const format = ytdl.chooseFormat(info.formats, { quality: 'highestaudio' });
+        // Fetch info using play-dl (handles YT anti-bot checks better)
+        const videoInfo = await play.video_info(youtubeUrl);
+        const stream = await play.stream_from_info(videoInfo, { quality: 2 }); // Highest audio quality
 
         return res.json({
             success: true,
-            title: info.videoDetails.title,
-            duration: info.videoDetails.lengthSeconds,
-            audioUrl: format.url
+            title: videoInfo.video_details.title,
+            duration: videoInfo.video_details.durationInSec,
+            audioUrl: stream.url
         });
     } catch (err) {
-        return res.status(500).json({ error: "Failed to process video: " + err.message });
+        console.error("Extraction error:", err);
+        return res.status(500).json({ error: "YouTube blocked request or video unavailable: " + err.message });
     }
 });
 
