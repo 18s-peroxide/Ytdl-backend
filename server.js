@@ -15,18 +15,20 @@ app.get("/", (req, res) => {
 });
 
 app.post("/convert", async (req, res) => {
+    const youtubeUrl = req.body?.youtubeUrl;
+
+    console.log("=================================");
+    console.log("[TATrMusic] /convert");
+    console.log("[TATrMusic] URL:", youtubeUrl);
+
+    if (!youtubeUrl) {
+        return res.status(400).json({
+            success: false,
+            error: "Missing youtubeUrl"
+        });
+    }
+
     try {
-        const { youtubeUrl } = req.body || {};
-
-        console.log("[TATrMusic] Convert request:", youtubeUrl);
-
-        if (!youtubeUrl) {
-            return res.status(400).json({
-                success: false,
-                error: "youtubeUrl is required"
-            });
-        }
-
         const validation = play.yt_validate(youtubeUrl);
 
         console.log("[TATrMusic] Validation:", validation);
@@ -34,51 +36,58 @@ app.post("/convert", async (req, res) => {
         if (validation !== "video") {
             return res.status(400).json({
                 success: false,
-                error: "Invalid YouTube video URL"
+                error: "Invalid YouTube URL"
             });
         }
 
-        console.log("[TATrMusic] Getting video info...");
+        console.log("[TATrMusic] Calling video_info...");
 
-        const videoInfo = await play.video_info(youtubeUrl);
+        const info = await play.video_info(youtubeUrl);
 
-        if (!videoInfo || !videoInfo.video_details) {
-            throw new Error("No video information returned");
-        }
+        console.log("[TATrMusic] video_info succeeded");
 
-        const details = videoInfo.video_details;
+        const title =
+            info?.video_details?.title ||
+            "YouTube Audio";
 
-        console.log("[TATrMusic] Title:", details.title);
-        console.log("[TATrMusic] Duration:", details.durationInSec);
+        const duration =
+            info?.video_details?.durationInSec ||
+            0;
 
-        console.log("[TATrMusic] Getting audio stream...");
+        console.log("[TATrMusic] Title:", title);
+        console.log("[TATrMusic] Duration:", duration);
 
-        const stream = await play.stream_from_info(videoInfo, {
-            quality: 2,
-            discordPlayerCompatibility: false
+        console.log("[TATrMusic] Calling stream_from_info...");
+
+        const stream = await play.stream_from_info(info, {
+            quality: 2
         });
 
+        console.log("[TATrMusic] stream_from_info succeeded");
+
         if (!stream || !stream.url) {
-            throw new Error("No stream URL returned by play-dl");
+            throw new Error("play-dl returned no stream URL");
         }
 
-        console.log("[TATrMusic] Stream URL received.");
+        console.log("[TATrMusic] Audio URL obtained");
 
-        return res.status(200).json({
+        return res.json({
             success: true,
-            title: details.title || "YouTube Audio",
-            duration: details.durationInSec || 0,
+            title: title,
+            duration: duration,
             audioUrl: stream.url
         });
 
     } catch (err) {
-        console.error("[TATrMusic] Extraction error:");
+        console.error("=================================");
+        console.error("[TATrMusic] EXTRACTION FAILED");
         console.error(err);
+        console.error(err?.stack);
+        console.error("=================================");
 
         return res.status(500).json({
             success: false,
-            error: "Extraction failed",
-            details: err.message || String(err)
+            error: err?.message || String(err)
         });
     }
 });
@@ -86,5 +95,5 @@ app.post("/convert", async (req, res) => {
 const PORT = process.env.PORT || 3000;
 
 app.listen(PORT, "0.0.0.0", () => {
-    console.log(`TATrMusic backend listening on port ${PORT}`);
+    console.log("TATrMusic backend running on port " + PORT);
 });
