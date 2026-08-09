@@ -1,99 +1,250 @@
 const express = require("express");
-const play = require("play-dl");
 const cors = require("cors");
+const { spawn } = require("child_process");
 
 const app = express();
 
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: "1mb" }));
+
+const PORT = process.env.PORT || 3000;
+
+/*
+    Run yt-dlp through Python.
+
+    Render build command:
+        npm install && pip3 install -U yt-dlp
+
+    This avoids the old play-dl dependency completely.
+*/
+
+function runYtDlp(url) {
+    return new Promise((resolve, reject) => {
+        const args = [
+            "-m",
+            "yt_dlp",
+
+            "--dump-single-json",
+            "--no-warnings",
+            "--no-playlist",
+            "--skip-download",
+
+            // Prefer an audio format with a direct URL.
+            "-f",
+            "bestaudio/best",
+
+            // Helps with current YouTube client behavior.
+            "--extractor-args",
+            "youtube:player_client=default,web_embedded",
+
+            url
+        ];
+
+        console.log("[TATrMusic] Starting yt-dlp...");
+
+        const process = spawn("python3", args);
+
+        let stdout = "";
+        let stderr = "";
+
+        process.stdout.on("data", (data) => {
+            stdout += data.toString();
+        });
+
+        process.stderr.on("data", (data) => {
+            stderr += data.toString();
+        });
+
+        process.on("error", (error) => {
+            reject(error);
+        });
+
+        process.on("close", (code) => {
+            console.log("[TATrMusic] yt-dlp exit code:", code);
+
+            if (code !== 0) {
+                console.error("[TATrMusic] yt-dlp stderr:");
+                console.error(stderr);
+
+                reject(
+                    new Error(
+                        stderr.trim() ||
+                        `yt-dlp exited with code ${code}`
+                    )
+                );
+
+                return;
+            }
+
+            try {
+                const info = JSON.parse(stdout);
+
+                resolve(info);
+            } catch (error) {
+                console.error("[TATrMusic] Invalid yt-dlp JSON:");
+                console.error(stdout);
+
+                reject(
+                    new Error(
+                        "yt-dlp returned invalid JSON"
+                    )
+                );
+            }
+        });
+    });
+}
+
+
+/*
+    Health check
+*/
 
 app.get("/", (req, res) => {
     res.json({
         online: true,
-        service: "TATrMusic backend"
+        service: "TATrMusic backend",
+        extractor: "yt-dlp"
     });
 });
+
+
+/*
+    YouTube conversion/extraction endpoint
+
+    This keeps the exact API your existing
+    Roblox Luau code already expects:
+
+        POST /convert
+
+        {
+            "youtubeUrl": "..."
+        }
+
+    Response:
+
+        {
+            "success": true,
+            "title": "...",
+            "duration": 123,
+            "audioUrl": "https://..."
+        }
+*/
 
 app.post("/convert", async (req, res) => {
     const youtubeUrl = req.body?.youtubeUrl;
 
-    console.log("=================================");
-    console.log("[TATrMusic] /convert");
+    console.log("----------------------------------------");
+    console.log("[TATrMusic] /convert request");
     console.log("[TATrMusic] URL:", youtubeUrl);
 
-    if (!youtubeUrl) {
+    if (!youtubeUrl || typeof youtubeUrl !== "string") {
         return res.status(400).json({
             success: false,
             error: "Missing youtubeUrl"
         });
     }
 
+    const trimmedUrl = youtubeUrl.trim();
+
+    if (
+        !trimmedUrl.includes("youtube.com/") &&
+        !trimmedUrl.includes("youtu.be/")
+    ) {
+        return res.status(400).json({
+            success: false,
+            error: "Please provide a YouTube video URL"
+        });
+    }
+
     try {
-        const validation = play.yt_validate(youtubeUrl);
+        const info = await runYtDlp(trimmedUrl);
 
-        console.log("[TATrMusic] Validation:", validation);
-
-        if (validation !== "video") {
-            return res.status(400).json({
-                success: false,
-                error: "Invalid YouTube URL"
-            });
+        if (!info) {
+            throw new Error("No information returned");
         }
 
-        console.log("[TATrMusic] Calling video_info...");
+        /*
+            yt-dlp may return the selected format's URL
+            directly in info.url.
+        */
 
-        const info = await play.video_info(youtubeUrl);
+        let audioUrl = info.url;
 
-        console.log("[TATrMusic] video_info succeeded");
+        /*
+            Fallback: inspect formats if info.url wasn't
+            populated.
+        */
 
-        const title =
-            info?.video_details?.title ||
-            "YouTube Audio";
+        if (!audioUrl && Array.isArray(info.formats)) {
+            const audioFormats = info.formats
+                .filter((format) => {
+                    return (
+                        format &&
+                        format.url &&
+                        format.vcodec === "none" &&
+                        format.acodec &&
+                        format.acodec !== "none"
+                    );
+                })
+                .sort((a, b) => {
+                    return (
+                        (b.abr || 0) -
+                        (a.abr || 0)
+                    );
+                });
 
-        const duration =
-            info?.video_details?.durationInSec ||
-            0;
-
-        console.log("[TATrMusic] Title:", title);
-        console.log("[TATrMusic] Duration:", duration);
-
-        console.log("[TATrMusic] Calling stream_from_info...");
-
-        const stream = await play.stream_from_info(info, {
-            quality: 2
-        });
-
-        console.log("[TATrMusic] stream_from_info succeeded");
-
-        if (!stream || !stream.url) {
-            throw new Error("play-dl returned no stream URL");
+            if (audioFormats.length > 0) {
+                audioUrl = audioFormats[0].url;
+            }
         }
 
-        console.log("[TATrMusic] Audio URL obtained");
+        if (!audioUrl) {
+            throw new Error(
+                "YouTube did not provide a usable audio stream URL"
+            );
+        }
 
-        return res.json({
+        console.log(
+            "[TATrMusic] Extracted:",
+            info.title
+        );
+
+        console.log(
+            "[TATrMusic] Audio URL obtained"
+        );
+
+        return res.status(200).json({
             success: true,
-            title: title,
-            duration: duration,
-            audioUrl: stream.url
+            title: info.title || "YouTube Audio",
+            duration: Number(info.duration) || 0,
+            audioUrl: audioUrl
         });
 
-    } catch (err) {
-        console.error("=================================");
-        console.error("[TATrMusic] EXTRACTION FAILED");
-        console.error(err);
-        console.error(err?.stack);
-        console.error("=================================");
+    } catch (error) {
+        console.error(
+            "[TATrMusic] EXTRACTION ERROR:"
+        );
+
+        console.error(
+            error?.message || error
+        );
 
         return res.status(500).json({
             success: false,
-            error: err?.message || String(err)
+            error:
+                error?.message ||
+                "YouTube extraction failed"
         });
     }
 });
 
-const PORT = process.env.PORT || 3000;
+
+/*
+    Start server
+*/
 
 app.listen(PORT, "0.0.0.0", () => {
-    console.log("TATrMusic backend running on port " + PORT);
+    console.log(
+        `[TATrMusic] Server listening on port ${PORT}`
+    );
 });
